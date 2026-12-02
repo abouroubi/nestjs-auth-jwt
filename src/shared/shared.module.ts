@@ -4,7 +4,13 @@ import { MapperService } from './mapper/mapper.service';
 
 @Global()
 @Module({
-  providers: [ConfigurationService, MapperService],
+  providers: [
+    {
+      provide: ConfigurationService,
+      useFactory: () => new ConfigurationService(process.env),
+    },
+    MapperService,
+  ],
   exports: [ConfigurationService, MapperService],
 })
 export class SharedModule {}

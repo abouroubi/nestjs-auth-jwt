@@ -48,7 +48,10 @@ describe('TokenService', () => {
           useFactory: createRefreshTokenModelMock,
         },
         MapperService,
-        ConfigurationService,
+        {
+          provide: ConfigurationService,
+          useValue: new ConfigurationService({ JWT_KEY: 'test-signing-key' }),
+        },
       ],
     }).compile();
     service = module.get<TokenService>(TokenService);

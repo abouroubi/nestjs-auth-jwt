@@ -39,16 +39,22 @@ $ npm install
 
 ## Configuration
 
-The application uses environment variables for configuration. Create a `.env` file in the root directory with the following variables:
+The application reads its configuration from environment variables. For local development, copy `.env.sample` to `.env` and adjust it:
 
+```bash
+$ cp .env.sample .env
 ```
-PORT=3000
-MONGO_URI=mongodb://localhost:27017/nestjs-auth-jwt
-JWT_KEY=your-secret-key
-JWT_ACCESS_TOKEN_TTL=900
-JWT_REFRESH_TOKEN_TTL=30
-NODE_ENV=development
-```
+
+| Variable                | Required | Default                                     | Description                                      |
+| ----------------------- | -------- | ------------------------------------------- | ------------------------------------------------ |
+| `JWT_KEY`               | yes      |                                             | Secret used to sign access tokens                |
+| `JWT_ACCESS_TOKEN_TTL`  | no       | `300`                                       | Access token lifetime, in seconds (max one year) |
+| `JWT_REFRESH_TOKEN_TTL` | no       | `30`                                        | Refresh token lifetime, in days (max ten years)  |
+| `MONGO_URI`             | no       | `mongodb://localhost:27017/nestjs-auth-jwt` | MongoDB connection string                        |
+| `PORT`                  | no       | `3000`                                      | HTTP port                                        |
+| `NODE_ENV`              | no       | `development`                               | Swagger UI is only served in `development`       |
+
+The application refuses to start when `JWT_KEY` is missing or blank, or when a token lifetime is not a whole number within its bounds.
 
 ## Running the app
 
