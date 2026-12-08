@@ -1,5 +1,6 @@
-import { Logger, Injectable } from '@nestjs/common';
-import { compare, genSalt, hash } from 'bcryptjs';
+import { Logger, Injectable, OnModuleInit } from '@nestjs/common';
+import { compare, hash } from 'bcryptjs';
+import { randomBytes } from 'crypto';
 import { ReturnModelType } from '@typegoose/typegoose';
 import { DocumentType } from '@typegoose/typegoose';
 import { BaseService } from '../shared/base.service';
@@ -7,9 +8,16 @@ import { InjectModel } from '@nestjs/mongoose';
 import { User } from './models/user.model';
 import { LoginVm } from '../auth/view-models/login-vm.model';
 
+// TODO: rehash on successful login when a stored hash's cost differs from
+// BCRYPT_ROUNDS; until then, raising it lets login timing reveal which emails
+// are registered, because the throwaway hash uses the new cost.
+const BCRYPT_ROUNDS = 12;
+
 @Injectable()
-export class UserService extends BaseService<User> {
+export class UserService extends BaseService<User> implements OnModuleInit {
   private readonly logger = new Logger('UserSerivce');
+
+  private unusedPasswordHash: string;
 
   constructor(
     @InjectModel(User.modelName)
@@ -19,23 +27,26 @@ export class UserService extends BaseService<User> {
     this._model = userModel;
   }
 
-  async login(loginObject: LoginVm): Promise<DocumentType<User>> {
-    const { email, password } = loginObject;
+  async onModuleInit(): Promise<void> {
+    this.unusedPasswordHash = await hash(
+      randomBytes(32).toString('hex'),
+      BCRYPT_ROUNDS,
+    );
+  }
 
+  /** Returns the user matching both email and password, or null. */
+  async login({
+    email,
+    password,
+  }: LoginVm): Promise<DocumentType<User> | null> {
     const user = await this.findOne({ email });
 
-    if (!user) {
-      // throw new Error('User not found');
-      return Promise.resolve(null);
-    }
+    // Compare against a throwaway hash when the email is unknown, so the
+    // response time does not reveal whether the email is registered.
+    const passwordHash = user?.password ?? this.unusedPasswordHash;
+    const passwordMatches = await compare(password, passwordHash);
 
-    const passwordMatch = await compare(password, user.password);
-
-    if (!passwordMatch) {
-      throw new Error('Invalid credentials');
-    }
-
-    return user;
+    return user && passwordMatches ? user : null;
   }
 
   async register(user: User): Promise<User> {
@@ -57,10 +68,7 @@ export class UserService extends BaseService<User> {
   }
 
   protected async hashPassword(password: string): Promise<string> {
-    const salt = await genSalt(12);
-    const hashedPassword = await hash(password, salt);
-
-    return hashedPassword;
+    return hash(password, BCRYPT_ROUNDS);
   }
 
   async exists(id: string): Promise<User> {

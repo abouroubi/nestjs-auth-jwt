@@ -11,24 +11,8 @@ import { AuthModule } from './auth/auth.module';
   imports: [
     SharedModule,
     MongooseModule.forRootAsync({
-      useFactory: async (configService: ConfigurationService) => ({
+      useFactory: (configService: ConfigurationService) => ({
         uri: configService.mongoUri,
-        connectionFactory: (connection) => {
-          connection.on('error', (error) => {
-            console.error('MongoDB connection error:', error);
-            console.log('Application will continue without MongoDB connection');
-          });
-          connection.on('connected', () => {
-            console.log('MongoDB connected successfully');
-          });
-          return connection;
-        },
-        // Allow the application to start even if MongoDB is not available
-        connectionErrorFactory: (error) => {
-          console.error('MongoDB connection error:', error);
-          console.log('Application will continue without MongoDB connection');
-          return error;
-        },
       }),
       inject: [ConfigurationService],
     }),

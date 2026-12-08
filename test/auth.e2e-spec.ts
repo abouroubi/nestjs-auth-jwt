@@ -10,8 +10,14 @@ describe('AuthController (e2e)', () => {
     password: 'Secret123!',
   };
 
-  const login = () =>
-    request(app.getHttpServer()).post('/api/auth/login').send(credentials);
+  const login = (body: { email: string; password: string } = credentials) =>
+    request(app.getHttpServer()).post('/api/auth/login').send(body);
+
+  const timed = async <T>(action: () => PromiseLike<T>) => {
+    const start = performance.now();
+    const result = await action();
+    return { result, durationMs: performance.now() - start };
+  };
 
   const refresh = (refreshToken: string, accessToken: string) =>
     request(app.getHttpServer())
@@ -38,6 +44,43 @@ describe('AuthController (e2e)', () => {
       access_token: expect.any(String),
       refresh_token: expect.any(String),
       expires_in: expect.any(Number),
+    });
+  });
+
+  describe('rejecting invalid credentials', () => {
+    const wrongPassword = { ...credentials, password: 'Wrong-password-1' };
+    const unknownEmail = {
+      email: 'nobody@example.com',
+      password: 'Secret123!',
+    };
+
+    it('rejects a wrong password as unauthorized', () => {
+      return login(wrongPassword).expect(HttpStatus.UNAUTHORIZED);
+    });
+
+    it('rejects an unknown email as unauthorized', () => {
+      return login(unknownEmail).expect(HttpStatus.UNAUTHORIZED);
+    });
+
+    it('gives the same answer for a wrong password and an unknown email', async () => {
+      const { body: wrongPasswordBody } = await login(wrongPassword);
+      const { body: unknownEmailBody } = await login(unknownEmail);
+
+      expect(unknownEmailBody.error.message).toEqual(
+        wrongPasswordBody.error.message,
+      );
+      expect(unknownEmailBody.error.error).toEqual(
+        wrongPasswordBody.error.error,
+      );
+    });
+
+    it('takes about as long to reject an unknown email as a wrong password', async () => {
+      const wrongPasswordAttempt = await timed(() => login(wrongPassword));
+      const unknownEmailAttempt = await timed(() => login(unknownEmail));
+
+      expect(unknownEmailAttempt.durationMs).toBeGreaterThan(
+        wrongPasswordAttempt.durationMs / 2,
+      );
     });
   });
 
