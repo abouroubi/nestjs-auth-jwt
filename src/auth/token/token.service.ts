@@ -9,6 +9,7 @@ import { BaseService } from '../../shared/base.service';
 import { ConfigurationService } from '../../shared/configuration/configuration.service';
 import { NotFoundError } from '../../shared/errors/not-found.error';
 import { MapperService } from '../../shared/mapper/mapper.service';
+import { UserService } from '../../user/user.service';
 import { JwtPayload } from '../jwt-payload';
 import { LoginResponse } from '../models/login-response';
 import { RefreshToken } from '../models/refresh-token.model';
@@ -24,14 +25,12 @@ export class TokenService extends BaseService<RefreshToken> {
   private refreshTokenTtl: number;
   private expiresInDefault: string | number;
 
-  // @todo: should be put in redis cache
-  private readonly usersExpired: Record<string, number> = {};
-
   constructor(
     @InjectModel(RefreshToken.modelName)
     tokenModel: ReturnModelType<typeof RefreshToken>,
     private readonly configurationService: ConfigurationService,
     private readonly mapperService: MapperService,
+    private readonly userService: UserService,
   ) {
     super();
     this._model = tokenModel;
@@ -62,10 +61,9 @@ export class TokenService extends BaseService<RefreshToken> {
       // Refresh token is still valid
       // Generate new access token
       const oldPayload = await this.validateToken(oldAccessToken, true);
-      const payload = {
+      const accessToken = await this.createAccessToken({
         sub: oldPayload.sub,
-      };
-      const accessToken = await this.createAccessToken(payload);
+      });
       // Remove old refresh token and generate a new one
       await this.deleteById(token.id);
 
@@ -87,7 +85,7 @@ export class TokenService extends BaseService<RefreshToken> {
   }
 
   async createAccessToken(
-    payload: JwtPayload,
+    { sub }: Pick<JwtPayload, 'sub'>,
     expires = this.expiresInDefault,
   ): Promise<LoginResponseVm> {
     // If expires is negative it means that token should not expire
@@ -105,6 +103,11 @@ export class TokenService extends BaseService<RefreshToken> {
     }
     // Generate unique id for this token
     options.jwtid = uuid();
+    const ver = await this.userService.tokenVersion(sub);
+    if (ver === null) {
+      throw new NotFoundError('User not found');
+    }
+    const payload: Pick<JwtPayload, 'sub' | 'ver'> = { sub, ver };
     const signedPayload = sign(payload, this.jwtKey, options);
     const token: LoginResponse = {
       accessToken: signedPayload,
@@ -141,32 +144,36 @@ export class TokenService extends BaseService<RefreshToken> {
   }
 
   /**
-   * Remove all the refresh tokens associated to a user
+   * Removes all the refresh tokens of a user and invalidates all their access
+   * tokens.
    * @param userId id of the user
    */
   async deleteRefreshTokenForUser(userId: string) {
     await this.delete({ userId: new Types.ObjectId(userId) });
-    await this.revokeTokenForUser(userId);
+    await this.userService.incrementTokenVersion(userId);
   }
 
   /**
-   * Removes a refresh token, and invalidated all access tokens for the user
+   * Removes a refresh token and invalidates all access tokens for the user.
    * @param userId id of the user
    * @param value the value of the token to remove
    */
   async deleteRefreshToken(userId: string, value: string) {
     await this.delete({ value });
-    await this.revokeTokenForUser(userId);
+    await this.userService.incrementTokenVersion(userId);
   }
 
-  async validatePayload(payload: JwtPayload): Promise<any> {
-    const tokenBlacklisted = await this.isBlackListed(payload.sub, payload.exp);
-    if (!tokenBlacklisted) {
-      return {
-        id: payload.sub,
-      };
-    }
-    return null;
+  async validatePayload({
+    sub,
+    ver,
+  }: {
+    sub: string;
+    ver?: unknown;
+  }): Promise<{ id: string } | null> {
+    const currentVersion = await this.userService.tokenVersion(sub);
+    const isCurrent = currentVersion !== null && ver === currentVersion;
+
+    return isCurrent ? { id: sub } : null;
   }
 
   private async validateToken(
@@ -176,13 +183,5 @@ export class TokenService extends BaseService<RefreshToken> {
     return verify(token, this.configurationService.JWT.Key, {
       ignoreExpiration,
     }) as JwtPayload;
-  }
-
-  private async isBlackListed(id: string, expire: number): Promise<boolean> {
-    return this.usersExpired[id] && expire < this.usersExpired[id];
-  }
-
-  private async revokeTokenForUser(userId: string): Promise<any> {
-    this.usersExpired[userId] = moment().add(this.expiresInDefault, 's').unix();
   }
 }

@@ -1,4 +1,5 @@
 import { HttpStatus, INestApplication } from '@nestjs/common';
+import { sign } from 'jsonwebtoken';
 import request from 'supertest';
 import { createTestApp } from './create-test-app';
 
@@ -24,6 +25,18 @@ describe('AuthController (e2e)', () => {
       .get('/api/auth/access_token')
       .auth(accessToken, { type: 'bearer' })
       .query({ grant_type: 'refresh_token', refresh_token: refreshToken });
+
+  const getProtectedRoot = (accessToken: string) =>
+    request(app.getHttpServer())
+      .get('/api')
+      .auth(accessToken, { type: 'bearer' });
+
+  const logoutFromAllDevices = (accessToken: string) =>
+    request(app.getHttpServer())
+      .post('/api/auth/logout')
+      .auth(accessToken, { type: 'bearer' })
+      .query({ from_all: true })
+      .expect(HttpStatus.OK);
 
   beforeAll(async () => {
     app = await createTestApp();
@@ -123,5 +136,55 @@ describe('AuthController (e2e)', () => {
     await refresh(session.refresh_token, session.access_token).expect(
       HttpStatus.BAD_REQUEST,
     );
+  });
+
+  describe('revoking access tokens', () => {
+    it('rejects access tokens issued just before logout from all devices', async () => {
+      const { body: laptop } = await login().expect(HttpStatus.OK);
+      const { body: phone } = await login().expect(HttpStatus.OK);
+
+      await logoutFromAllDevices(laptop.access_token);
+
+      await getProtectedRoot(laptop.access_token).expect(
+        HttpStatus.UNAUTHORIZED,
+      );
+      await getProtectedRoot(phone.access_token).expect(
+        HttpStatus.UNAUTHORIZED,
+      );
+    });
+
+    it('accepts an access token from a login right after logout from all devices', async () => {
+      const { body: before } = await login().expect(HttpStatus.OK);
+      await logoutFromAllDevices(before.access_token);
+
+      const { body: after } = await login().expect(HttpStatus.OK);
+
+      await getProtectedRoot(after.access_token).expect(HttpStatus.OK);
+    });
+
+    it('keeps access tokens revoked after the server restarts', async () => {
+      const { body: session } = await login().expect(HttpStatus.OK);
+      await logoutFromAllDevices(session.access_token);
+
+      // Restart by replacing the app rather than starting a second one:
+      // Passport keeps strategies in a process-wide registry, so a second app
+      // would take over the first app's 'jwt' strategy.
+      await app.close();
+      app = await createTestApp();
+
+      await getProtectedRoot(session.access_token).expect(
+        HttpStatus.UNAUTHORIZED,
+      );
+    });
+
+    it('rejects a correctly signed access token that carries no version', () => {
+      const unversionedToken = sign(
+        { sub: '507f1f77bcf86cd799439011' },
+        process.env.JWT_KEY,
+        { expiresIn: 60 },
+      );
+
+      return getProtectedRoot(unversionedToken).expect(HttpStatus.UNAUTHORIZED);
+    });
   });
 });
