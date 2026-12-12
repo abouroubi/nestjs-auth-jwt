@@ -4,6 +4,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { InvalidGrantError } from '../shared/errors/invalid-grant.error';
 import { NotFoundError } from '../shared/errors/not-found.error';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
@@ -123,31 +124,49 @@ describe('Auth Controller', () => {
   });
 
   describe('Token', () => {
-    const requestToken = (
-      grantType: GrantType,
-      refreshToken: string | undefined = mockLoginResponse.refreshToken,
-    ) =>
+    const requestToken = (grantType: GrantType) =>
       controller.token(
         mockRequest,
         mockIp,
         grantType,
-        refreshToken,
+        mockLoginResponse.refreshToken,
         mockClientId,
       );
 
-    it('should raise BadRequestException when the token service cannot find the refresh token', async () => {
-      mockTokenService.getAccessTokenFromRefreshToken.mockRejectedValue(
-        new NotFoundError('Refresh token not found'),
-      );
+    it.each([
+      new InvalidGrantError('Refresh token not found'),
+      new NotFoundError('User not found'),
+    ])(
+      'should raise BadRequestException when the token service rejects the grant with %p',
+      async (error) => {
+        mockTokenService.getAccessTokenFromRefreshToken.mockRejectedValue(
+          error,
+        );
 
+        await expect(requestToken(GrantType.RefreshToken)).rejects.toThrow(
+          BadRequestException,
+        );
+      },
+    );
+
+    it('should raise BadRequestException when there is no refresh token', async () => {
       await expect(
-        requestToken(GrantType.RefreshToken, undefined),
+        controller.token(
+          mockRequest,
+          mockIp,
+          GrantType.RefreshToken,
+          undefined,
+          mockClientId,
+        ),
       ).rejects.toThrow(BadRequestException);
+      expect(
+        mockTokenService.getAccessTokenFromRefreshToken,
+      ).not.toHaveBeenCalled();
     });
 
     it('should raise InternalServerErrorException when the token service fails for any other reason', async () => {
       mockTokenService.getAccessTokenFromRefreshToken.mockRejectedValue(
-        new Error('Refresh token expired'),
+        new Error('Database unavailable'),
       );
 
       await expect(requestToken(GrantType.RefreshToken)).rejects.toThrow(

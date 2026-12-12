@@ -1,19 +1,14 @@
 import { getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
-import moment from 'moment';
-import { decode } from 'jsonwebtoken';
+import { decode, sign } from 'jsonwebtoken';
 import { Types } from 'mongoose';
 import { ConfigurationService } from '../../shared/configuration/configuration.service';
+import { InvalidGrantError } from '../../shared/errors/invalid-grant.error';
 import { NotFoundError } from '../../shared/errors/not-found.error';
 import { MapperService } from '../../shared/mapper/mapper.service';
 import { UserService } from '../../user/user.service';
 import { RefreshToken } from '../models/refresh-token.model';
 import { TokenService } from './token.service';
-
-jest.mock('jsonwebtoken', () => ({
-  ...jest.requireActual('jsonwebtoken'),
-  verify: jest.fn(() => ({ sub: '507f1f77bcf86cd799439011' })),
-}));
 
 const createRefreshTokenModelMock = () =>
   Object.assign(jest.fn(), {
@@ -56,7 +51,7 @@ describe('TokenService', () => {
   const userId = '507f1f77bcf86cd799439011';
   const clientId = 'clientId';
   const ipAddress = '192.168.1.1';
-  const oldAccessToken = 'oldAccessToken';
+  const signingKey = 'test-signing-key';
   const refreshToken = 'testRefreshToken';
 
   const persistedRefreshToken = () => refreshTokenModel.create.mock.calls[0][0];
@@ -73,7 +68,7 @@ describe('TokenService', () => {
         { provide: UserService, useFactory: createUserServiceFake },
         {
           provide: ConfigurationService,
-          useValue: new ConfigurationService({ JWT_KEY: 'test-signing-key' }),
+          useValue: new ConfigurationService({ JWT_KEY: signingKey }),
         },
       ],
     }).compile();
@@ -97,59 +92,100 @@ describe('TokenService', () => {
   });
 
   describe('Get access token with refresh token', () => {
-    const refresh = () =>
+    const refreshWith = (accessToken: string) =>
       service.getAccessTokenFromRefreshToken(
         refreshToken,
-        oldAccessToken,
+        accessToken,
         clientId,
         ipAddress,
       );
 
-    const expectNoRotation = () => {
-      expect(refreshTokenModel.findOneAndDelete).not.toHaveBeenCalled();
+    const signAccessToken = (payload: object, expiresIn = 60) =>
+      sign(payload, signingKey, { expiresIn });
+
+    const givenStoredRefreshToken = () =>
+      refreshTokenModel.findOneAndDelete.mockReturnValue(
+        execResolving({ value: refreshToken }),
+      );
+
+    const expectInvalidGrantWithoutNewTokens = async (
+      result: Promise<unknown>,
+    ) => {
+      await expect(result).rejects.toBeInstanceOf(InvalidGrantError);
       expect(refreshTokenModel.create).not.toHaveBeenCalled();
     };
 
-    it('should reject with NotFoundError when refresh token does not exist', async () => {
-      refreshTokenModel.findOne.mockReturnValue(execResolving(null));
+    it('should reject with InvalidGrantError when no usable refresh token matches', async () => {
+      refreshTokenModel.findOneAndDelete.mockReturnValue(execResolving(null));
 
-      const result = refresh();
-
-      await expect(result).rejects.toBeInstanceOf(NotFoundError);
-      await expect(result).rejects.toThrow('Refresh token not found');
-      expectNoRotation();
+      await expectInvalidGrantWithoutNewTokens(
+        refreshWith(signAccessToken({ sub: userId, ver: 0 })),
+      );
     });
 
-    it('should reject when refresh token expired', async () => {
-      refreshTokenModel.findOne.mockReturnValue(
-        execResolving({ expiresAt: moment().subtract(1, 'd').toDate() }),
+    it('should issue new tokens for the user of the access token', async () => {
+      givenStoredRefreshToken();
+
+      const result = await refreshWith(
+        signAccessToken({ sub: userId, ver: 0 }),
       );
 
-      await expect(refresh()).rejects.toThrow('Refresh token expired');
-      expectNoRotation();
-    });
-
-    it('should rotate the refresh token and return a new access token when refresh token is valid', async () => {
-      const storedTokenId = newId();
-      refreshTokenModel.findOne.mockReturnValue(
-        execResolving({
-          id: storedTokenId,
-          expiresAt: moment().add(1, 'd').toDate(),
-        }),
-      );
-      refreshTokenModel.findOneAndDelete.mockReturnValue(execResolving());
-
-      const result = await refresh();
-
-      expect(refreshTokenModel.findOne).toHaveBeenCalledWith({
-        value: refreshToken,
-      });
-      expect(refreshTokenModel.findOneAndDelete).toHaveBeenCalledWith({
-        _id: new Types.ObjectId(storedTokenId),
-      });
-      expect(result.accessToken).toEqual(expect.any(String));
+      expect(decode(result.accessToken, { json: true }).sub).toEqual(userId);
       expect(result.refreshToken).toHaveLength(128);
-      expect(persistedRefreshToken().value).toEqual(result.refreshToken);
+      expect(persistedRefreshToken()).toMatchObject({
+        value: result.refreshToken,
+        userId: new Types.ObjectId(userId),
+      });
+    });
+
+    it('should accept an expired access token', async () => {
+      givenStoredRefreshToken();
+
+      const result = await refreshWith(
+        signAccessToken({ sub: userId, ver: 0 }, -60),
+      );
+
+      expect(result.accessToken).toEqual(expect.any(String));
+    });
+
+    it('should accept a revoked access token and embed the current version', async () => {
+      givenStoredRefreshToken();
+      await users.incrementTokenVersion(userId);
+
+      const result = await refreshWith(
+        signAccessToken({ sub: userId, ver: 0 }),
+      );
+
+      expect(decode(result.accessToken, { json: true }).ver).toEqual(1);
+    });
+
+    it('should reject an access token signed with another key without consuming the refresh token', async () => {
+      givenStoredRefreshToken();
+      const forged = sign({ sub: userId, ver: 0 }, 'not-the-signing-key');
+
+      await expectInvalidGrantWithoutNewTokens(refreshWith(forged));
+      expect(refreshTokenModel.findOneAndDelete).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a missing', undefined],
+      ['a malformed', 'not-a-jwt'],
+    ])(
+      'should reject %s access token without consuming the refresh token',
+      async (_, accessToken) => {
+        givenStoredRefreshToken();
+
+        await expectInvalidGrantWithoutNewTokens(refreshWith(accessToken));
+        expect(refreshTokenModel.findOneAndDelete).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should reject an access token without a subject', async () => {
+      givenStoredRefreshToken();
+
+      await expectInvalidGrantWithoutNewTokens(
+        refreshWith(signAccessToken({ ver: 0 })),
+      );
     });
   });
 

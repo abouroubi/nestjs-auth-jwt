@@ -7,6 +7,7 @@ import {
   HttpStatus,
   InternalServerErrorException,
   Ip,
+  Logger,
   Post,
   Query,
   Req,
@@ -22,6 +23,7 @@ import {
 } from '@nestjs/swagger';
 import { ExtractJwt } from 'passport-jwt';
 import { User } from '../shared/decorators/user.decorator';
+import { InvalidGrantError } from '../shared/errors/invalid-grant.error';
 import { NotFoundError } from '../shared/errors/not-found.error';
 import { GetOperationId } from '../shared/utils/get-operation-id';
 import { AuthService } from './auth.service';
@@ -32,6 +34,8 @@ import { LoginVm } from './view-models/login-vm.model';
 
 @Controller('auth')
 export class AuthController {
+  private readonly logger = new Logger(AuthController.name);
+
   constructor(
     private readonly authService: AuthService,
     private readonly tokenService: TokenService,
@@ -83,8 +87,10 @@ export class AuthController {
 
     switch (grantType) {
       case GrantType.RefreshToken:
+        if (!refreshToken) {
+          throw new BadRequestException('No refresh token provided');
+        }
         try {
-          // Get old access token
           const oldAccessToken = ExtractJwt.fromAuthHeaderAsBearerToken()(req);
           res = await this.tokenService.getAccessTokenFromRefreshToken(
             refreshToken,
@@ -93,10 +99,14 @@ export class AuthController {
             userIp,
           );
         } catch (error) {
-          if (error instanceof NotFoundError) {
+          if (
+            error instanceof InvalidGrantError ||
+            error instanceof NotFoundError
+          ) {
             throw new BadRequestException('invalid_grant', error.message);
           }
 
+          this.logger.error(error);
           throw new InternalServerErrorException('invalid_grant');
         }
 

@@ -1,13 +1,42 @@
 import { HttpStatus, INestApplication } from '@nestjs/common';
-import { sign } from 'jsonwebtoken';
+import { decode, sign } from 'jsonwebtoken';
 import request from 'supertest';
+import { ConfigurationService } from '../src/shared/configuration/configuration.service';
 import { createTestApp } from './create-test-app';
+
+// The app runs in this process: only Date moves, so database and HTTP timers keep working.
+const moveClockForwardByDays = (days: number) =>
+  jest
+    .useFakeTimers({
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+        'requestIdleCallback',
+        'cancelIdleCallback',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    })
+    .setSystemTime(Date.now() + days * 24 * 60 * 60 * 1000);
 
 describe('AuthController (e2e)', () => {
   let app: INestApplication;
 
   const credentials = {
     email: 'auth-user@example.com',
+    password: 'Secret123!',
+  };
+
+  const otherUser = {
+    email: 'other-auth-user@example.com',
     password: 'Secret123!',
   };
 
@@ -20,9 +49,11 @@ describe('AuthController (e2e)', () => {
     return { result, durationMs: performance.now() - start };
   };
 
+  const requestRefresh = () =>
+    request(app.getHttpServer()).get('/api/auth/access_token');
+
   const refresh = (refreshToken: string, accessToken: string) =>
-    request(app.getHttpServer())
-      .get('/api/auth/access_token')
+    requestRefresh()
       .auth(accessToken, { type: 'bearer' })
       .query({ grant_type: 'refresh_token', refresh_token: refreshToken });
 
@@ -47,10 +78,12 @@ describe('AuthController (e2e)', () => {
 
   beforeAll(async () => {
     app = await createTestApp();
-    await request(app.getHttpServer())
-      .post('/api/user/register')
-      .send({ ...credentials, gender: 'Other' })
-      .expect(HttpStatus.CREATED);
+    for (const user of [credentials, otherUser]) {
+      await request(app.getHttpServer())
+        .post('/api/user/register')
+        .send({ ...user, gender: 'Other' })
+        .expect(HttpStatus.CREATED);
+    }
   });
 
   afterAll(async () => {
@@ -122,6 +155,104 @@ describe('AuthController (e2e)', () => {
     await refresh('not-a-refresh-token', session.access_token).expect(
       HttpStatus.BAD_REQUEST,
     );
+  });
+
+  describe('refreshing tokens', () => {
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it("rejects a refresh token presented with another user's access token", async () => {
+      const { body: victim } = await login(otherUser).expect(HttpStatus.OK);
+      const { body: attacker } = await login().expect(HttpStatus.OK);
+
+      await refresh(attacker.refresh_token, victim.access_token).expect(
+        HttpStatus.BAD_REQUEST,
+      );
+    });
+
+    it('keeps a refresh token working after another user presents it', async () => {
+      const { body: victim } = await login(otherUser).expect(HttpStatus.OK);
+      const { body: attacker } = await login().expect(HttpStatus.OK);
+
+      await refresh(victim.refresh_token, attacker.access_token).expect(
+        HttpStatus.BAD_REQUEST,
+      );
+
+      await refresh(victim.refresh_token, victim.access_token).expect(
+        HttpStatus.OK,
+      );
+    });
+
+    it('rejects a refresh token that was already used', async () => {
+      const { body: session } = await login().expect(HttpStatus.OK);
+      await refresh(session.refresh_token, session.access_token).expect(
+        HttpStatus.OK,
+      );
+
+      await refresh(session.refresh_token, session.access_token).expect(
+        HttpStatus.BAD_REQUEST,
+      );
+    });
+
+    it('issues new tokens only once for concurrent uses of a refresh token', async () => {
+      const { body: session } = await login().expect(HttpStatus.OK);
+
+      const responses = await Promise.all(
+        Array.from({ length: 5 }, () =>
+          refresh(session.refresh_token, session.access_token),
+        ),
+      );
+
+      const statuses = responses.map(({ status }) => status).sort();
+      expect(statuses).toEqual([
+        HttpStatus.OK,
+        HttpStatus.BAD_REQUEST,
+        HttpStatus.BAD_REQUEST,
+        HttpStatus.BAD_REQUEST,
+        HttpStatus.BAD_REQUEST,
+      ]);
+    });
+
+    it('rejects an expired refresh token', async () => {
+      const { body: session } = await login().expect(HttpStatus.OK);
+      const { RefreshTokenTtl } = app.get(ConfigurationService).JWT;
+      moveClockForwardByDays(RefreshTokenTtl + 1);
+
+      await refresh(session.refresh_token, session.access_token).expect(
+        HttpStatus.BAD_REQUEST,
+      );
+    });
+
+    it('rejects a request without a refresh token', async () => {
+      const { body: session } = await login().expect(HttpStatus.OK);
+
+      await requestRefresh()
+        .auth(session.access_token, { type: 'bearer' })
+        .query({ grant_type: 'refresh_token' })
+        .expect(HttpStatus.BAD_REQUEST);
+    });
+
+    it('rejects a request without an access token', async () => {
+      const { body: session } = await login().expect(HttpStatus.OK);
+
+      await requestRefresh()
+        .query({
+          grant_type: 'refresh_token',
+          refresh_token: session.refresh_token,
+        })
+        .expect(HttpStatus.BAD_REQUEST);
+    });
+
+    it('rejects an access token signed with another key', async () => {
+      const { body: session } = await login().expect(HttpStatus.OK);
+      const { sub, ver } = decode(session.access_token, { json: true });
+      const forged = sign({ sub, ver }, 'not-the-signing-key');
+
+      await refresh(session.refresh_token, forged).expect(
+        HttpStatus.BAD_REQUEST,
+      );
+    });
   });
 
   it('rejects logout without an access token', () => {
@@ -231,14 +362,6 @@ describe('AuthController (e2e)', () => {
     });
 
     it("cannot revoke another user's refresh token", async () => {
-      const otherUser = {
-        email: 'other-auth-user@example.com',
-        password: 'Secret123!',
-      };
-      await request(app.getHttpServer())
-        .post('/api/user/register')
-        .send({ ...otherUser, gender: 'Other' })
-        .expect(HttpStatus.CREATED);
       const { body: victim } = await login(otherUser).expect(HttpStatus.OK);
       const { body: attacker } = await login().expect(HttpStatus.OK);
 
