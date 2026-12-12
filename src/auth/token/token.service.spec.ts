@@ -199,6 +199,7 @@ describe('TokenService', () => {
 
       expect(refreshTokenModel.deleteMany).toHaveBeenCalledWith({
         value: tokenValue,
+        userId: new Types.ObjectId(revokedUserId),
       });
       await expectAccessTokensRevoked(revokedUserId);
     });

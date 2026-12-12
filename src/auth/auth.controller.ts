@@ -126,7 +126,7 @@ export class AuthController {
       if (!refreshToken) {
         throw new BadRequestException('No refresh token provided');
       }
-      await this.authService.logout(refreshToken, userId);
+      await this.authService.logout(userId, refreshToken);
     }
     return { message: 'ok' };
   }
