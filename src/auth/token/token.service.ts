@@ -1,12 +1,18 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { randomBytes } from 'crypto';
-import { sign, SignOptions, verify } from 'jsonwebtoken';
+import {
+  JwtPayload as SignedJwtPayload,
+  sign,
+  SignOptions,
+  verify,
+} from 'jsonwebtoken';
 import moment from 'moment';
 import { Types } from 'mongoose';
 import { ReturnModelType } from '@typegoose/typegoose';
 import { BaseService } from '../../shared/base.service';
 import { ConfigurationService } from '../../shared/configuration/configuration.service';
+import { InvalidGrantError } from '../../shared/errors/invalid-grant.error';
 import { NotFoundError } from '../../shared/errors/not-found.error';
 import { MapperService } from '../../shared/mapper/mapper.service';
 import { UserService } from '../../user/user.service';
@@ -18,8 +24,6 @@ import { v4 as uuid } from 'uuid';
 
 @Injectable()
 export class TokenService extends BaseService<RefreshToken> {
-  private readonly logger = new Logger(TokenService.name);
-
   private readonly jwtOptions: SignOptions & { expiresIn?: string | number };
   private readonly jwtKey: string;
   private refreshTokenTtl: number;
@@ -42,46 +46,42 @@ export class TokenService extends BaseService<RefreshToken> {
     this.mapperService.createMap(LoginResponse.name, LoginResponseVm.name);
   }
 
+  /**
+   * Exchanges a refresh token for a new access token and a new refresh token.
+   * The refresh token can be used once, and only together with an access token
+   * of its owner, which may have expired or been revoked. Ending a user's
+   * sessions therefore requires deleting their refresh tokens.
+   */
   async getAccessTokenFromRefreshToken(
     refreshToken: string,
     oldAccessToken: string,
     clientId: string,
     ipAddress: string,
   ): Promise<LoginResponseVm> {
-    try {
-      // check if refresh token exist in database
-      const token = await this.findOne({ value: refreshToken });
-      const currentDate = new Date();
-      if (!token) {
-        throw new NotFoundError('Refresh token not found');
-      }
-      if (token.expiresAt < currentDate) {
-        throw new Error('Refresh token expired');
-      }
-      // Refresh token is still valid
-      // Generate new access token
-      const oldPayload = await this.validateToken(oldAccessToken, true);
-      const accessToken = await this.createAccessToken({
-        sub: oldPayload.sub,
-      });
-      // Remove old refresh token and generate a new one
-      await this.deleteById(token.id);
-
-      accessToken.refreshToken = await this.createRefreshToken({
-        userId: oldPayload.sub,
-        clientId,
-        ipAddress,
-      });
-
-      return this.mapperService.map<LoginResponseVm>(
-        accessToken,
-        LoginResponseVm.name,
-        LoginResponse.name,
-      );
-    } catch (error) {
-      this.logger.error(error);
-      throw error;
+    const sub = this.subjectOf(oldAccessToken);
+    const token = await this._model
+      .findOneAndDelete({
+        value: refreshToken,
+        userId: new Types.ObjectId(sub),
+        expiresAt: { $gt: new Date() },
+      })
+      .exec();
+    if (!token) {
+      throw new InvalidGrantError('Refresh token not found');
     }
+
+    const accessToken = await this.createAccessToken({ sub });
+    accessToken.refreshToken = await this.createRefreshToken({
+      userId: sub,
+      clientId,
+      ipAddress,
+    });
+
+    return this.mapperService.map<LoginResponseVm>(
+      accessToken,
+      LoginResponseVm.name,
+      LoginResponse.name,
+    );
   }
 
   async createAccessToken(
@@ -177,12 +177,16 @@ export class TokenService extends BaseService<RefreshToken> {
     return isCurrent ? { id: sub } : null;
   }
 
-  private async validateToken(
-    token: string,
-    ignoreExpiration: boolean = false,
-  ): Promise<JwtPayload> {
-    return verify(token, this.configurationService.JWT.Key, {
-      ignoreExpiration,
-    }) as JwtPayload;
+  private subjectOf(accessToken: string): string {
+    let payload: string | SignedJwtPayload;
+    try {
+      payload = verify(accessToken, this.jwtKey, { ignoreExpiration: true });
+    } catch {
+      throw new InvalidGrantError('Invalid access token');
+    }
+    if (typeof payload === 'string' || typeof payload.sub !== 'string') {
+      throw new InvalidGrantError('Invalid access token');
+    }
+    return payload.sub;
   }
 }
