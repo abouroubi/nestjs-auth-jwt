@@ -45,7 +45,10 @@ describe('AuthService', () => {
       await service.logout(userId, refreshToken);
 
       // Assert
-      expect(mockTokenService.deleteRefreshToken).toBeCalled();
+      expect(mockTokenService.deleteRefreshToken).toHaveBeenCalledWith(
+        userId,
+        refreshToken,
+      );
     });
 
     it('should logout from all', async () => {
@@ -56,7 +59,9 @@ describe('AuthService', () => {
       await service.logoutFromAll(userId);
 
       // Assert
-      expect(mockTokenService.deleteRefreshTokenForUser).toBeCalled();
+      expect(mockTokenService.deleteRefreshTokenForUser).toHaveBeenCalledWith(
+        userId,
+      );
     });
   });
 });

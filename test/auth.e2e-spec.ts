@@ -31,6 +31,13 @@ describe('AuthController (e2e)', () => {
       .get('/api')
       .auth(accessToken, { type: 'bearer' });
 
+  const logoutDevice = (accessToken: string, refreshToken: string) =>
+    request(app.getHttpServer())
+      .post('/api/auth/logout')
+      .auth(accessToken, { type: 'bearer' })
+      .query({ refresh_token: refreshToken })
+      .expect(HttpStatus.OK);
+
   const logoutFromAllDevices = (accessToken: string) =>
     request(app.getHttpServer())
       .post('/api/auth/logout')
@@ -185,6 +192,61 @@ describe('AuthController (e2e)', () => {
       );
 
       return getProtectedRoot(unversionedToken).expect(HttpStatus.UNAUTHORIZED);
+    });
+  });
+
+  describe('logging out of one device', () => {
+    it("revokes that device's refresh token and the user's access tokens", async () => {
+      const { body: session } = await login().expect(HttpStatus.OK);
+
+      await logoutDevice(session.access_token, session.refresh_token);
+
+      await refresh(session.refresh_token, session.access_token).expect(
+        HttpStatus.BAD_REQUEST,
+      );
+      await getProtectedRoot(session.access_token).expect(
+        HttpStatus.UNAUTHORIZED,
+      );
+    });
+
+    it("revokes the user's access tokens even for an unknown refresh token", async () => {
+      const { body: session } = await login().expect(HttpStatus.OK);
+
+      await logoutDevice(session.access_token, 'not-a-refresh-token');
+
+      await getProtectedRoot(session.access_token).expect(
+        HttpStatus.UNAUTHORIZED,
+      );
+    });
+
+    it('keeps the refresh tokens of other devices working', async () => {
+      const { body: laptop } = await login().expect(HttpStatus.OK);
+      const { body: phone } = await login().expect(HttpStatus.OK);
+
+      await logoutDevice(laptop.access_token, laptop.refresh_token);
+
+      await refresh(phone.refresh_token, phone.access_token).expect(
+        HttpStatus.OK,
+      );
+    });
+
+    it("cannot revoke another user's refresh token", async () => {
+      const otherUser = {
+        email: 'other-auth-user@example.com',
+        password: 'Secret123!',
+      };
+      await request(app.getHttpServer())
+        .post('/api/user/register')
+        .send({ ...otherUser, gender: 'Other' })
+        .expect(HttpStatus.CREATED);
+      const { body: victim } = await login(otherUser).expect(HttpStatus.OK);
+      const { body: attacker } = await login().expect(HttpStatus.OK);
+
+      await logoutDevice(attacker.access_token, victim.refresh_token);
+
+      await refresh(victim.refresh_token, victim.access_token).expect(
+        HttpStatus.OK,
+      );
     });
   });
 });

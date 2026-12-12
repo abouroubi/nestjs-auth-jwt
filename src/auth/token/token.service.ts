@@ -154,12 +154,13 @@ export class TokenService extends BaseService<RefreshToken> {
   }
 
   /**
-   * Removes a refresh token and invalidates all access tokens for the user.
+   * Removes one of the user's refresh tokens and invalidates all access
+   * tokens for the user, even when no matching refresh token exists.
    * @param userId id of the user
    * @param value the value of the token to remove
    */
   async deleteRefreshToken(userId: string, value: string) {
-    await this.delete({ value });
+    await this.delete({ value, userId: new Types.ObjectId(userId) });
     await this.userService.incrementTokenVersion(userId);
   }
 

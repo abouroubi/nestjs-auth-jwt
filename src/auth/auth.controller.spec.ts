@@ -113,7 +113,10 @@ describe('Auth Controller', () => {
         mockLoginResponse.refreshToken,
       );
 
-      expect(mockAuthService.logout).toHaveBeenCalled();
+      expect(mockAuthService.logout).toHaveBeenCalledWith(
+        mockUserId,
+        mockLoginResponse.refreshToken,
+      );
       expect(mockAuthService.logoutFromAll).not.toHaveBeenCalled();
       expect(result).toEqual({ message: 'ok' });
     });
