@@ -5,6 +5,7 @@ import { ReturnModelType } from '@typegoose/typegoose';
 import { DocumentType } from '@typegoose/typegoose';
 import { BaseService } from '../shared/base.service';
 import { InjectModel } from '@nestjs/mongoose';
+import { Types } from 'mongoose';
 import { User } from './models/user.model';
 import { LoginVm } from '../auth/view-models/login-vm.model';
 
@@ -47,6 +48,24 @@ export class UserService extends BaseService<User> implements OnModuleInit {
     const passwordMatches = await compare(password, passwordHash);
 
     return user && passwordMatches ? user : null;
+  }
+
+  /** Returns the user's current token version, or null if the user is gone. */
+  async tokenVersion(userId: string): Promise<number | null> {
+    const user = await this.userModel
+      .findById(new Types.ObjectId(userId))
+      .select('tokenVersion')
+      .exec();
+    return user ? user.tokenVersion : null;
+  }
+
+  async incrementTokenVersion(userId: string): Promise<void> {
+    await this.userModel
+      .updateOne(
+        { _id: new Types.ObjectId(userId) },
+        { $inc: { tokenVersion: 1 } },
+      )
+      .exec();
   }
 
   async register(user: User): Promise<User> {

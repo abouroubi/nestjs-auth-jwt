@@ -27,6 +27,7 @@ export class UserController {
       .createMap(User.name, UserVm.name)
       .forSourceMember('_id', (opts) => opts.ignore())
       .forSourceMember('password', (opts) => opts.ignore())
+      .forSourceMember('tokenVersion', (opts) => opts.ignore())
       .forSourceMember('__v', (opts) => opts.ignore());
   }
 

@@ -1,6 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { UserService } from '../user/user.service';
-import { JwtPayload } from './jwt-payload';
 import { TokenService } from './token/token.service';
 import { LoginResponseVm } from './view-models/login-response-vm.model';
 import { LoginVm } from './view-models/login-vm.model';
@@ -24,12 +23,8 @@ export class AuthService {
       return null;
     }
 
-    const payload: JwtPayload = {
-      sub: loginResults.id,
-    };
-
     const loginResponse: LoginResponseVm =
-      await this.tokenService.createAccessToken(payload);
+      await this.tokenService.createAccessToken({ sub: loginResults.id });
 
     // We save the user's refresh token
     const tokenContent = {

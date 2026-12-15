@@ -32,6 +32,7 @@ describe('UserController (e2e)', () => {
       gender: 'Female',
     });
     expect(response.body).not.toHaveProperty('password');
+    expect(response.body).not.toHaveProperty('token_version');
   });
 
   it('rejects an email that is already registered', async () => {

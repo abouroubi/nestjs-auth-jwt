@@ -38,6 +38,10 @@ export class User extends BaseModel {
   @prop({ enum: Object.keys(Gender) })
   gender?: Gender;
 
+  /** See `JwtPayload.ver`. */
+  @prop({ required: true, default: 0 })
+  tokenVersion: number;
+
   static get model() {
     return getModelForClass(User, { schemaOptions });
   }
